@@ -13,49 +13,57 @@ interface FaceCaptureProps {
 export function FaceCapture({ onCapture, isRegistration = false }: FaceCaptureProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isCapturing, setIsCapturing] = useState(false);
   const [isCaptured, setIsCaptured] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [stream, setStream] = useState<MediaStream | null>(null);
   const { toast } = useToast();
+
+  const stopCamera = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  }, []);
 
   const startCamera = useCallback(async () => {
     try {
       setError(null);
       setIsLoading(true);
-      
+      stopCamera();
+
       // Load face-api models
       await loadFaceApiModels();
-      
+
       // Start camera
       const mediaStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'user', width: 640, height: 480 },
       });
-      
+
+      streamRef.current = mediaStream;
       if (videoRef.current) {
         videoRef.current.srcObject = mediaStream;
         await videoRef.current.play();
       }
-      
-      setStream(mediaStream);
+
       setIsLoading(false);
     } catch (err: any) {
       console.error('Camera error:', err);
       setError(err.message || 'Failed to access camera');
       setIsLoading(false);
     }
-  }, []);
+  }, [stopCamera]);
 
   useEffect(() => {
     startCamera();
-
     return () => {
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
-      }
+      stopCamera();
     };
-  }, []);
+  }, [startCamera, stopCamera]);
 
   const captureAndAnalyze = async () => {
     if (!videoRef.current || !canvasRef.current) return;

@@ -14,6 +14,7 @@ import {
   Sparkles
 } from "lucide-react";
 import { Progress } from "@/components/ui/progress";
+import { callAiQuiz } from "@/lib/ai";
 
 interface Question {
   question: string;
@@ -22,7 +23,13 @@ interface Question {
   explanation?: string;
 }
 
-const QuizGenerator = () => {
+interface QuizGeneratorProps {
+  onQuizSubmit?: (topic: string, score: number, totalQuestions: number) => void;
+}
+
+const LETTERS = ["A", "B", "C", "D"];
+
+const QuizGenerator = ({ onQuizSubmit }: QuizGeneratorProps) => {
   const [step, setStep] = useState<'concepts' | 'generating' | 'quiz' | 'results'>('concepts');
   const [concepts, setConcepts] = useState("");
   const [questionCount, setQuestionCount] = useState("5");
@@ -33,18 +40,15 @@ const QuizGenerator = () => {
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState("");
 
-  const GROQ_API_KEY = import.meta.env.VITE_GROQ_API_KEY || "";
-
   const generateQuiz = async () => {
     if (!concepts.trim()) {
       setError("Please enter the concepts you learned");
       return;
     }
 
-    // FIX: Increased limit validation to 100
-    const count = parseInt(questionCount);
-    if (isNaN(count) || count < 1 || count > 100) {
-      setError("Please enter a number between 1 and 100");
+    const count = parseInt(questionCount, 10);
+    if (isNaN(count) || count < 1 || count > 10) {
+      setError("Please enter a number between 1 and 10");
       return;
     }
 
@@ -53,72 +57,28 @@ const QuizGenerator = () => {
     setStep('generating');
 
     try {
-      const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${GROQ_API_KEY}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          model: "llama-3.3-70b-versatile",
-          temperature: 0.5, // Lower temperature for more structured output
-          // FIX: Increased max_tokens significantly to ensure large JSON arrays don't get cut off
-          max_tokens: 8000, 
-          messages: [{
-            role: "user",
-            content: `Generate exactly ${count} multiple-choice quiz questions about: "${concepts}"\n\nRules:\n- Create exactly ${count} questions testing understanding of these concepts\n- Each question must have exactly 4 options labeled A, B, C, D\n- Provide the correct answer as a single letter (A, B, C, or D)\n- Add a brief explanation for why the answer is correct\n\nIMPORTANT: Return ONLY a JSON array with no markdown formatting, no code blocks, no extra text:\n\n[\n  {\n    "question": "What is Python?",\n    "options": ["A) A snake", "B) A programming language", "C) A calculator", "D) A game"],\n    "correctAnswer": "B",\n    "explanation": "Python is a high-level programming language used for software development."\n  }\n]\n\nReturn ONLY the JSON array, nothing else.`
-          }]
-        })
+      const items = await callAiQuiz(concepts.trim(), count, 'medium');
+      if (!items.length) {
+        throw new Error("No questions were generated.");
+      }
+
+      const mapped: Question[] = items.map((item) => {
+        const opts = Array.isArray(item.options) ? item.options : [];
+        const labeledOpts = opts.map((opt, idx) =>
+          /^[A-D]\)/.test(opt.trim()) ? opt : `${LETTERS[idx] || idx}) ${opt}`
+        );
+        const correctIdx = typeof item.correctIndex === 'number' ? item.correctIndex : 0;
+        return {
+          question: item.question,
+          options: labeledOpts,
+          correctAnswer: LETTERS[correctIdx] || 'A',
+          explanation: item.explanation,
+        };
       });
 
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        console.error("API Error:", errorData);
-        throw new Error(`API Error ${response.status}`);
-      }
-
-      const data = await response.json();
-      const generatedText = data.choices[0].message.content;
-      console.log("Raw AI response length:", generatedText.length);
-
-      let jsonText = generatedText.trim();
-      // Cleanup potential markdown if the AI still adds it
-      jsonText = jsonText.replace(/```json\s*/gi, '');
-      jsonText = jsonText.replace(/```\s*/g, '');
-      jsonText = jsonText.replace(/`/g, '');
-      
-      // Attempt to find array brackets if there's surrounding text
-      const startIndex = jsonText.indexOf('[');
-      const endIndex = jsonText.lastIndexOf(']');
-      
-      if (startIndex === -1 || endIndex === -1) {
-        console.error("Could not find JSON brackets in response:", jsonText);
-        throw new Error("AI response was not valid JSON");
-      }
-      
-      jsonText = jsonText.substring(startIndex, endIndex + 1);
-      
-      let parsedQuestions;
-      try {
-          parsedQuestions = JSON.parse(jsonText);
-      } catch (parseError) {
-          console.error("JSON Parse Error:", parseError, "JSON Text:", jsonText);
-          throw new Error("Failed to parse AI response. Try fewer questions or different concepts.");
-      }
-      
-      if (!Array.isArray(parsedQuestions) || parsedQuestions.length === 0) {
-        throw new Error("No questions generated correctly");
-      }
-
-      // Verify count roughly matches (allow small variance if model miscounts slightly)
-      if (Math.abs(parsedQuestions.length - count) > 2 && count < 10) {
-         console.warn(`Requested ${count} but got ${parsedQuestions.length}`);
-      }
-
-      setQuestions(parsedQuestions);
-      setUserAnswers(new Array(parsedQuestions.length).fill(""));
+      setQuestions(mapped);
+      setUserAnswers(new Array(mapped.length).fill(""));
       setStep('quiz');
-      
     } catch (err: any) {
       console.error("Quiz generation error:", err);
       setError(`Failed: ${err.message || "Could not generate quiz"}`);
@@ -139,7 +99,9 @@ const QuizGenerator = () => {
     if (currentQuestionIndex < questions.length - 1) {
       setCurrentQuestionIndex(prev => prev + 1);
     } else {
+      const score = calculateScore();
       setStep('results');
+      onQuizSubmit?.(concepts.trim() || 'Study Session', score, questions.length);
     }
   };
 

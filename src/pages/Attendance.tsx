@@ -5,19 +5,22 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
-import { collection, query, where, getDocs, orderBy } from 'firebase/firestore';
+import { collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { useAuth } from '@/contexts/AuthContext';
+import { COLLECTIONS } from '@/schema/constants';
+import { toSafeDate } from '@/schema/normalize';
 
-// Structure matches your Firestore 'attendance' document
+// Structure matches canonical Firestore 'attendance' document
 interface AttendanceRecord {
   id: string;
-  className: string;      // e.g. "Mechanical Engineering - Sem 2"
-  date: string;           // e.g. "2026-01-27T11:02:25.418Z"
-  department: string;     // e.g. "Mechanical Engineering"
-  semester: string;       // e.g. "2"
+  className?: string;
+  subjectName?: string;
+  date: string;
+  department: string;
+  semester: string;
   status: 'present' | 'absent';
-  studentId: string;      // Matches userData.id
+  studentUid: string;
   studentName: string;
 }
 
@@ -35,50 +38,49 @@ export default function Attendance() {
   });
 
   useEffect(() => {
-    // We need the logged-in user's ID to fetch their specific records
-    if (!userData?.id) return;
+    if (!userData?.uid) {
+      setLoading(false);
+      return;
+    }
 
-    const fetchAttendance = async () => {
-      setLoading(true);
-      try {
-        console.log(`Fetching attendance for Student ID: ${userData.id}...`);
+    setLoading(true);
+    const q = query(
+      collection(db, COLLECTIONS.ATTENDANCE),
+      where('studentUid', '==', userData.uid)
+    );
 
-        // Query: Get all docs from 'attendance' collection where studentId matches
-        const q = query(
-          collection(db, 'attendance'),
-          where('studentId', '==', userData.id)
-          // Note: If you have an index error, remove orderBy and sort manually in JS
-        );
-
-        const snapshot = await getDocs(q);
-        
-        const fetchedRecords = snapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const rawRecords = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...d.data(),
         } as AttendanceRecord));
 
-        // Sort by Date (Newest first) manually to avoid Firestore index issues
-        fetchedRecords.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
+        const unique = new Map<string, AttendanceRecord>();
+        rawRecords.forEach(record => unique.set(`${record.studentUid}_${(record as any).sessionId || record.id}`, record));
+        const fetchedRecords = [...unique.values()];
+        fetchedRecords.sort(
+          (a, b) => (toSafeDate(b.date)?.getTime() ?? 0) - (toSafeDate(a.date)?.getTime() ?? 0)
+        );
         setRecords(fetchedRecords);
 
-        // Calculate Stats
         const total = fetchedRecords.length;
-        const present = fetchedRecords.filter(r => r.status.toLowerCase() === 'present').length;
+        const present = fetchedRecords.filter((r) => r.status.toLowerCase() === 'present').length;
         const absent = total - present;
         const percentage = total > 0 ? Math.round((present / total) * 100) : 0;
 
         setStats({ total, present, absent, percentage });
-
-      } catch (error) {
-        console.error("Error fetching attendance:", error);
-      } finally {
+        setLoading(false);
+      },
+      (error) => {
+        console.error('Error fetching attendance:', error);
         setLoading(false);
       }
-    };
+    );
 
-    fetchAttendance();
-  }, [userData?.id]);
+    return () => unsubscribe();
+  }, [userData?.uid]);
 
   // Determine Color for Progress Bar
   const getProgressColor = (pct: number) => {

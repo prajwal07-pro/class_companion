@@ -2,9 +2,11 @@ import { useState, useEffect } from 'react';
 import { BookOpen, Users, MapPin, Clock, CalendarX, Loader2 } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { doc, onSnapshot } from 'firebase/firestore'; // Using onSnapshot for real-time status updates
+import { doc, collection, query, where, onSnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { useAuth } from '@/contexts/AuthContext';
+import { COLLECTIONS } from '@/schema/constants';
+import { getDayName, getLocalDateString, getTimetableDocId, normalizeDepartment, normalizeSemester } from '@/schema/normalize';
 
 // Structure matches your Firestore 'slots' array
 interface ClassItem {
@@ -14,6 +16,7 @@ interface ClassItem {
   time: string;
   isActive: boolean; // Field from your database
   room?: string;     // Optional fallback
+  endTime?: string;
 }
 
 const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -41,7 +44,7 @@ function ClassCard({ classItem }: { classItem: ClassItem }) {
 
   // Formatting time for display (e.g. "09:00" -> "09:00 - 10:00")
   const [h, m] = classItem.time.split(':');
-  const endTime = h ? `${parseInt(h) + 1}:${m || '00'}` : '';
+  const endTime = classItem.endTime || (h ? `${parseInt(h) + 1}:${m || '00'}` : '');
   const timeDisplay = `${classItem.time} - ${endTime}`;
 
   return (
@@ -84,62 +87,79 @@ export default function Classes() {
   const [loading, setLoading] = useState(true);
   
   // Get Today's Day Name
-  const today = days[new Date().getDay()];
+  const today = getDayName();
 
   useEffect(() => {
-    // Need Department and Semester to build the Document ID
     if (!userData?.department || !userData?.semester) {
       setLoading(false);
       return;
     }
 
     setLoading(true);
+    const dept = normalizeDepartment(userData.department);
+    const sem = normalizeSemester(userData.semester);
+    const docId = getTimetableDocId(dept, sem, today);
+    const todayDate = getLocalDateString();
 
-    // --- 1. FORMAT SEMESTER ---
-    // Handle "2" vs "Sem 2" vs "Semester 2"
-    let semString = userData.semester.toString();
-    if (semString.toLowerCase().includes('semester')) {
-      semString = semString.replace(/semester/i, 'Sem').trim();
-    } else if (!semString.toLowerCase().startsWith('sem')) {
-      semString = `Sem ${semString}`;
-    }
+    let timetableSlots: any[] = [];
+    const sessionStatuses = new Map<string, { status: string; substituteTeacherName?: string }>();
 
-    // --- 2. CONSTRUCT DOCUMENT ID ---
-    // Format: "Mechanical Engineering_Sem 2_Tuesday"
-    const docId = `${userData.department}_${semString}_${today}`;
-    console.log("Listening to Live Classes:", docId);
-
-    // --- 3. LISTEN TO LIVE DATA ---
-    // We use onSnapshot instead of getDoc so status changes (isActive) reflect instantly
-    const unsubscribe = onSnapshot(doc(db, 'timetables', docId), (docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        const rawSlots = (data.slots || []) as any[];
-
-        const mappedClasses = rawSlots.map((slot, index) => ({
-          id: `${docId}_${index}`,
+    const rebuildClasses = () => {
+      const mappedClasses: ClassItem[] = timetableSlots.map((slot, index) => {
+        const slotId = slot.slotId || `${docId}_${index}`;
+        const session = sessionStatuses.get(slotId);
+        const isActive = session ? session.status !== 'OFF' : slot.isActive !== false;
+        return {
+          id: slotId,
           subject: slot.subject || 'Unknown Subject',
-          teacherName: slot.teacherName || 'Unknown',
-          time: slot.time || '00:00',
-          isActive: slot.isActive !== false, // Default to true if missing, explicitly false if cancelled
-          room: slot.room || 'TBA'
-        }));
+          teacherName: session?.substituteTeacherName || slot.teacherName || 'Unknown',
+          time: slot.startTime || slot.time || '09:00',
+          endTime: slot.endTime,
+          isActive,
+          room: slot.room || 'TBA',
+        };
+      });
+      mappedClasses.sort((a, b) => a.time.localeCompare(b.time));
+      setClasses(mappedClasses);
+      setLoading(false);
+    };
 
-        // Sort by time
-        mappedClasses.sort((a, b) => a.time.localeCompare(b.time));
-        setClasses(mappedClasses);
-      } else {
-        setClasses([]); // No classes for today
+    const unsubTimetable = onSnapshot(
+      doc(db, COLLECTIONS.TIMETABLES, docId),
+      (docSnap) => {
+        timetableSlots = docSnap.exists() ? (docSnap.data().slots || []) : [];
+        rebuildClasses();
+      },
+      (error) => {
+        console.error('Error fetching live classes:', error);
+        setLoading(false);
       }
-      setLoading(false);
-    }, (error) => {
-      console.error("Error fetching live classes:", error);
-      setLoading(false);
+    );
+
+    const sessionsQuery = query(
+      collection(db, COLLECTIONS.CLASS_SESSIONS),
+      where('department', '==', dept),
+      where('semester', '==', sem),
+      where('date', '==', todayDate)
+    );
+    const unsubSessions = onSnapshot(sessionsQuery, (snap) => {
+      sessionStatuses.clear();
+      snap.forEach((d) => {
+        const data = d.data();
+        if (data.slotId) {
+          sessionStatuses.set(data.slotId, {
+            status: data.status,
+            substituteTeacherName: data.substituteTeacherName,
+          });
+        }
+      });
+      rebuildClasses();
     });
 
-    // Cleanup listener on unmount
-    return () => unsubscribe();
-
+    return () => {
+      unsubTimetable();
+      unsubSessions();
+    };
   }, [userData?.department, userData?.semester, today]);
 
   // Statistics for the dashboard cards

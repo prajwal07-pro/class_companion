@@ -9,10 +9,20 @@ import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { Link } from 'react-router-dom';
 import { 
-  collection, query, where, getDocs, doc, getDoc, orderBy, limit 
+  collection, query, where, getDocs, doc, getDoc, orderBy, limit, onSnapshot, QuerySnapshot, DocumentData
 } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { useAuth } from '@/contexts/AuthContext';
+import { COLLECTIONS } from '@/schema/constants';
+import {
+  getDayName,
+  getDepartmentLabel,
+  getLocalDateString,
+  getTimetableDocId,
+  normalizeDepartment,
+  normalizeSemester,
+  toSafeDate,
+} from '@/schema/normalize';
 
 // Interfaces for the data we need
 interface DashboardStats {
@@ -47,6 +57,7 @@ interface LatestEvent {
 export default function Dashboard() {
   const { userData } = useAuth();
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   
   const [stats, setStats] = useState<DashboardStats>({
     attendancePct: 0,
@@ -59,65 +70,74 @@ export default function Dashboard() {
   const [latestEvent, setLatestEvent] = useState<LatestEvent | null>(null);
 
   useEffect(() => {
-    const fetchDashboardData = async () => {
+    const fetchDashboardData = async (liveSessions: QuerySnapshot<DocumentData>) => {
       if (!userData?.department || !userData?.semester || !userData?.id) return;
       setLoading(true);
 
       try {
+        const dept = normalizeDepartment(userData.department);
+        const sem = normalizeSemester(userData.semester);
+        const today = getDayName();
+        const todayDate = getLocalDateString();
+
         // --- 1. FETCH ATTENDANCE % ---
         const attQuery = query(
-          collection(db, 'attendance'),
-          where('studentId', '==', userData.id)
+          collection(db, COLLECTIONS.ATTENDANCE),
+          where('studentUid', '==', userData.uid)
         );
         const attSnap = await getDocs(attQuery);
-        const totalAtt = attSnap.size;
-        const presentAtt = attSnap.docs.filter(d => d.data().status === 'present').length;
+        const uniqueAttendance = new Map<string, { status: string }>();
+        attSnap.docs.forEach(d => uniqueAttendance.set(String(d.data().sessionId || d.id), { status: String(d.data().status || '') }));
+        const totalAtt = uniqueAttendance.size;
+        const presentAtt = [...uniqueAttendance.values()].filter(d => d.status.toLowerCase() === 'present').length;
         const attendancePct = totalAtt > 0 ? Math.round((presentAtt / totalAtt) * 100) : 0;
 
-        // --- 2. FETCH LIVE CLASS (Today's Timetable) ---
-        const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-        const today = days[new Date().getDay()];
-        
-        let semString = userData.semester.toString();
-        if (!semString.toLowerCase().startsWith('sem')) semString = `Sem ${semString}`;
-        
-        const docId = `${userData.department}_${semString}_${today}`;
-        const timetableSnap = await getDoc(doc(db, 'timetables', docId));
-        
+        // --- 2. FETCH LIVE CLASS (Today's Timetable + Class Sessions) ---
+        const docId = getTimetableDocId(dept, sem, today);
+        const timetableSnap = await getDoc(doc(db, COLLECTIONS.TIMETABLES, docId));
+        const sessionsSnap = liveSessions;
+
+        const sessionMap = new Map<string, any>();
+        sessionsSnap.forEach((s) => {
+          const d = s.data();
+          if (d.slotId) sessionMap.set(d.slotId, d);
+        });
+
         let currentClass: LiveClass | null = null;
         let classCount = 0;
 
         if (timetableSnap.exists()) {
           const slots = timetableSnap.data().slots || [];
           classCount = slots.length;
-          
-          // Find current/next class
+
           const now = new Date();
           const currentMins = now.getHours() * 60 + now.getMinutes();
 
           for (const slot of slots) {
-            const [h, m] = slot.time.split(':').map(Number);
-            const slotStart = h * 60 + m;
-            const slotEnd = slotStart + 60; // Assuming 1 hour classes
+            const startStr = slot.startTime || slot.time || '09:00';
+            const [h, m] = startStr.split(':').map(Number);
+            const slotStart = (h || 0) * 60 + (m || 0);
+            const slotEnd = slotStart + 60;
+            const session = sessionMap.get(slot.slotId);
+            const isActive = session ? session.status !== 'OFF' : slot.isActive !== false;
 
             if (currentMins >= slotStart && currentMins < slotEnd) {
               currentClass = {
                 subject: slot.subject,
                 room: slot.room || 'Classroom',
-                time: slot.time,
-                teacher: slot.teacherName,
-                isActive: slot.isActive !== false,
+                time: startStr,
+                teacher: session?.substituteTeacherName || slot.teacherName || 'TBA',
+                isActive,
                 status: 'ongoing'
               };
               break;
             } else if (currentMins < slotStart && !currentClass) {
-               // Next upcoming class
-               currentClass = {
+              currentClass = {
                 subject: slot.subject,
                 room: slot.room || 'Classroom',
-                time: slot.time,
-                teacher: slot.teacherName,
-                isActive: slot.isActive !== false,
+                time: startStr,
+                teacher: session?.substituteTeacherName || slot.teacherName || 'TBA',
+                isActive,
                 status: 'upcoming'
               };
             }
@@ -126,48 +146,55 @@ export default function Dashboard() {
         setLiveClass(currentClass);
 
         // --- 3. FETCH PENDING ASSIGNMENTS ---
-        // Get all assignments for this dept/sem
         const assignQuery = query(
-          collection(db, 'assignments'),
-          where('department', '==', userData.department),
-          where('semester', '==', semString)
+          collection(db, COLLECTIONS.ASSIGNMENTS),
+          where('department', '==', dept),
+          where('semester', '==', sem)
         );
         const assignSnap = await getDocs(assignQuery);
-        
-        // Get user's submissions
+
         const subQuery = query(
-          collection(db, 'submissions'),
-          where('userId', '==', userData.id)
+          collection(db, COLLECTIONS.SUBMISSIONS),
+          where('studentUid', '==', userData.uid)
         );
         const subSnap = await getDocs(subQuery);
         const submittedIds = new Set(subSnap.docs.map(d => d.data().assignmentId));
 
-        // Filter Pending
         const pendingList = assignSnap.docs
-          .map(d => ({ id: d.id, ...d.data() } as UpcomingAssignment))
+          .map(d => {
+            const raw = d.data();
+            const due = toSafeDate(raw.dueDate);
+            return {
+              id: d.id,
+              title: raw.title || 'Assignment',
+              subject: raw.subject || '',
+              dueDate: due ? due.toISOString() : String(raw.dueDate || ''),
+            } as UpcomingAssignment;
+          })
           .filter(a => !submittedIds.has(a.id))
-          .sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime()); // Sort by due date
+          .sort((a, b) => (toSafeDate(a.dueDate)?.getTime() ?? 0) - (toSafeDate(b.dueDate)?.getTime() ?? 0));
 
-        setNextAssignment(pendingList[0] || null); // The one due soonest
+        setNextAssignment(pendingList[0] || null);
 
         // --- 4. FETCH LATEST EVENT ---
         const eventQuery = query(
-          collection(db, 'career_hub'),
+          collection(db, COLLECTIONS.CAREER_HUB),
           orderBy('createdAt', 'desc'),
           limit(1)
         );
         const eventSnap = await getDocs(eventQuery);
         if (!eventSnap.empty) {
           const eData = eventSnap.docs[0].data();
+          const created = toSafeDate(eData.createdAt);
           setLatestEvent({
             id: eventSnap.docs[0].id,
             title: eData.title,
             type: eData.type,
-            date: eData.createdAt?.toDate ? eData.createdAt.toDate().toLocaleDateString() : 'Upcoming'
+            date: created ? created.toLocaleDateString() : 'Upcoming'
           });
         }
 
-        // --- SET FINAL STATS ---
+        setError(null);
         setStats({
           attendancePct,
           pendingAssignments: pendingList.length,
@@ -176,12 +203,22 @@ export default function Dashboard() {
 
       } catch (e) {
         console.error("Dashboard fetch error:", e);
+        setError(e instanceof Error ? e.message : "Could not load dashboard data.");
       } finally {
         setLoading(false);
       }
     };
 
-    fetchDashboardData();
+    if (!userData?.department || !userData?.semester || !userData?.uid) return;
+    const liveQuery = query(collection(db, COLLECTIONS.CLASS_SESSIONS),
+      where('department', '==', normalizeDepartment(userData.department)),
+      where('semester', '==', normalizeSemester(userData.semester)),
+      where('date', '==', getLocalDateString()));
+    const unsubscribe = onSnapshot(liveQuery, snapshot => { void fetchDashboardData(snapshot); }, err => {
+      setError(err.message);
+      setLoading(false);
+    });
+    return unsubscribe;
   }, [userData]);
 
   if (loading) {
@@ -192,6 +229,8 @@ export default function Dashboard() {
     );
   }
 
+  if (error) return <div role="alert" className="text-destructive p-6">Dashboard data unavailable: {error}. Check your connection and retry by reopening this page.</div>;
+
   return (
     <div className="space-y-6 container mx-auto max-w-6xl pb-10">
       {/* HEADER */}
@@ -201,7 +240,7 @@ export default function Dashboard() {
             Welcome back, {userData?.name?.split(' ')[0] || 'Student'}! 👋
           </h1>
           <p className="text-muted-foreground">
-            {userData?.department} • {userData?.semester}
+            {getDepartmentLabel(userData?.department)} • Semester {normalizeSemester(userData?.semester)}
           </p>
         </div>
         <div className="flex items-center gap-2 text-sm bg-muted/50 px-3 py-1 rounded-full border">

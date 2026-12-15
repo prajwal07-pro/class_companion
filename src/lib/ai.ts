@@ -1,130 +1,108 @@
-import { collection, getDocs, query, where, doc, getDoc, Timestamp } from 'firebase/firestore';
-import { db } from './firebase';
+import { collection, doc, getDoc, getDocs, limit, query, where } from 'firebase/firestore';
+import { auth, db } from '@/lib/firebase';
+import { COLLECTIONS } from '@/schema/constants';
+import { getDayName, getTimetableDocId, normalizeDepartment, normalizeSemester, toSafeDate } from '@/schema/normalize';
 
-const GROQ_API_KEY = import.meta.env.VITE_GROQ_API_KEY;
+export interface ChatHistoryMessage { role: 'user' | 'assistant'; content: string }
+export interface QuizQuestionItem { question: string; options: string[]; correctIndex: number; explanation?: string }
 
-// 1. Fetch all context data from Firestore for the specific user
-export const buildStudentContext = async (userId: string) => {
+type Message = { role: 'system' | 'user' | 'assistant'; content: string };
+
+async function complete(messages: Message[]): Promise<string> {
+  if (!auth.currentUser) throw new Error('Sign in to use AI features.');
+  const key = import.meta.env.VITE_GROQ_API_KEY;
+  const model = import.meta.env.VITE_GROQ_MODEL;
+  if (!key || !model) throw new Error('AI is unavailable. Set VITE_GROQ_API_KEY and VITE_GROQ_MODEL in this app.');
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 25000);
   try {
-    // A. Fetch User Profile
-    const userDoc = await getDoc(doc(db, 'users', userId));
-    const userData = userDoc.exists() ? userDoc.data() : null;
-
-    // B. Fetch Today's Classes
-    const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
-    const today = days[new Date().getDay() - 1] || 'Monday';
-    const classesSnap = await getDocs(query(collection(db, 'classes'), where('dayOfWeek', '==', today)));
-    const classes = classesSnap.docs.map(d => {
-        const data = d.data();
-        return `- ${data.subject} (${data.timeSlot}) in ${data.room} [Status: ${data.status}]`;
+    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify({ model, messages, temperature: 0.3 }),
+      signal: controller.signal,
     });
-
-    // C. Fetch Attendance
-    const attendanceSnap = await getDocs(query(collection(db, 'attendance'), where('userId', '==', userId)));
-    const attendance = attendanceSnap.docs.map(d => {
-        const data = d.data();
-        return `- ${data.subjectName}: ${data.percentage}% (${data.zone} zone)`;
-    });
-
-    // D. Fetch Pending Assignments
-    const assignSnap = await getDocs(query(collection(db, 'assignments'), where('userId', '==', userId), where('status', '==', 'pending')));
-    const assignments = assignSnap.docs.map(d => {
-        const data = d.data();
-        const date = data.dueDate instanceof Timestamp ? data.dueDate.toDate().toDateString() : 'No Date';
-        return `- ${data.title} (${data.subject}) - Due: ${date}`;
-    });
-
-    // E. Fetch Bus Status
-    const busSnap = await getDocs(collection(db, 'buses'));
-    const buses = busSnap.docs.map(d => {
-        const data = d.data();
-        return `- ${data.busNumber} (${data.route}) is ${data.status} at ${data.eta}`;
-    });
-
-    // F. Fetch Announcements
-    const announceSnap = await getDocs(collection(db, 'announcements'));
-    const announcements = announceSnap.docs.map(d => `- ${d.data().title}: ${d.data().content}`);
-
-    // G. Fetch Events
-    const eventsSnap = await getDocs(collection(db, 'events'));
-    const events = eventsSnap.docs.map(d => {
-        const data = d.data();
-        const date = data.date instanceof Timestamp ? data.date.toDate().toDateString() : 'TBA';
-        return `- ${data.title} (${data.type}) on ${date} at ${data.venue}`;
-    });
-
-    // H. Construct the System Prompt
-    return `
-      You are an intelligent Campus Assistant for a student named ${userData?.name || 'Student'}.
-      You have access to the real-time campus database. Here is the current status:
-
-      --- LIVE CAMPUS DATA ---
-      Date/Day: ${new Date().toDateString()} (${today})
-      
-      STUDENT DETAILS:
-      Name: ${userData?.name} | ID: ${userData?.studentId} | Dept: ${userData?.department}
-
-      TODAY'S CLASSES:
-      ${classes.length > 0 ? classes.join('\n') : "No classes scheduled today."}
-
-      ATTENDANCE:
-      ${attendance.length > 0 ? attendance.join('\n') : "No attendance records found."}
-
-      PENDING ASSIGNMENTS:
-      ${assignments.length > 0 ? assignments.join('\n') : "No pending assignments."}
-
-      BUS LIVE STATUS:
-      ${buses.length > 0 ? buses.join('\n') : "No bus tracking info available."}
-
-      ANNOUNCEMENTS:
-      ${announcements.length > 0 ? announcements.join('\n') : "No new announcements."}
-
-      UPCOMING EVENTS:
-      ${events.length > 0 ? events.join('\n') : "No upcoming events."}
-      -----------------------
-
-      INSTRUCTIONS:
-      1. Answer questions based strictly on the data above.
-      2. Keep answers concise, friendly, and helpful.
-      3. If the user asks something not in the data, say you don't have that information.
-    `;
-
+    const body = await response.json().catch(() => ({}));
+    if (response.status === 429) throw new Error('AI free-tier rate limit reached. Please try again later.');
+    if (response.status === 401 || response.status === 403) throw new Error('AI key is invalid or unauthorized. Check VITE_GROQ_API_KEY.');
+    if (!response.ok) throw new Error(body.error?.message || `AI request failed (${response.status}).`);
+    const reply = body.choices?.[0]?.message?.content;
+    if (typeof reply !== 'string' || !reply.trim()) throw new Error('The AI returned an empty response.');
+    return reply.trim();
   } catch (error) {
-    console.error("Error building context:", error);
-    return "You are a helpful assistant. I could not fetch the latest data from the database, so please ask the user for details.";
-  }
-};
-
-// 2. Call Groq API
-export const getGroqChatResponse = async (messages: { role: string, content: string }[]) => {
-  if (!GROQ_API_KEY) {
-    throw new Error("Missing VITE_GROQ_API_KEY in .env file");
-  }
-
-  try {
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${GROQ_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        messages: messages,
-        model: "llama-3.3-70b-versatile", // UPDATED: Replaced deprecated model
-        temperature: 0.7,
-        max_tokens: 1024,
-      }),
-    });
-
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
-      throw new Error(`Groq API Error: ${response.status} - ${errorData.error?.message || response.statusText}`);
-    }
-
-    const data = await response.json();
-    return data.choices[0]?.message?.content || "I'm not sure how to answer that.";
-  } catch (error) {
-    console.error("Groq API Call Failed:", error);
+    if (error instanceof DOMException && error.name === 'AbortError') throw new Error('AI request timed out. Please retry.');
     throw error;
-  }
-};
+  } finally { window.clearTimeout(timer); }
+}
+
+async function campusContext(): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Sign in to use the campus assistant.');
+  const profile = await getDoc(doc(db, COLLECTIONS.USERS, user.uid));
+  const data = profile.data();
+  if (!data || data.role !== 'student' || data.accountStatus !== 'active') throw new Error('Student profile unavailable.');
+  const department = normalizeDepartment(data.department);
+  const semester = normalizeSemester(data.semester);
+  const [assignments, announcements, events, attendance, timetable, buses] = await Promise.all([
+    getDocs(query(collection(db, COLLECTIONS.ASSIGNMENTS), where('department', '==', department), where('semester', '==', semester), limit(15))),
+    getDocs(query(collection(db, COLLECTIONS.ANNOUNCEMENTS), where('targetAudience', 'in', ['students', 'All Students', 'Students', 'All', department]), limit(10))),
+    getDocs(query(collection(db, COLLECTIONS.CAREER_HUB), limit(10))),
+    getDocs(query(collection(db, COLLECTIONS.ATTENDANCE), where('studentUid', '==', user.uid), limit(50))),
+    getDoc(doc(db, COLLECTIONS.TIMETABLES, getTimetableDocId(department, semester, getDayName()))),
+    getDocs(query(collection(db, COLLECTIONS.BUSES), limit(20))),
+  ]);
+  const attendanceRows = attendance.docs.map(d => d.data());
+  const context = {
+    scheduleToday: (Array.isArray(timetable.data()?.slots) ? timetable.data()!.slots : []).map((slot: Record<string, unknown>) => ({
+      subject: slot.subject, teacher: slot.teacherName, room: slot.room, startTime: slot.startTime, endTime: slot.endTime,
+    })),
+    attendanceRecent50: {
+      total: attendanceRows.length,
+      present: attendanceRows.filter(row => row.status === 'present').length,
+      bySubject: attendanceRows.reduce((acc: Record<string, { present: number; total: number }>, row) => {
+        const subject = String(row.subjectName || 'Class');
+        const current = acc[subject] || { present: 0, total: 0 };
+        current.total += 1;
+        if (row.status === 'present') current.present += 1;
+        acc[subject] = current;
+        return acc;
+      }, {}),
+    },
+    assignments: assignments.docs.map(d => {
+      const row = d.data();
+      return { title: row.title, subject: row.subject, description: row.description, dueDate: toSafeDate(row.dueDate)?.toISOString() };
+    }),
+    announcements: announcements.docs.map(d => { const row = d.data(); return { title: row.title, content: row.content, priority: row.priority }; }),
+    events: events.docs.map(d => { const row = d.data(); return { title: row.title, type: row.type, content: row.content, date: toSafeDate(row.date)?.toISOString(), venue: row.venue }; }),
+    buses: buses.docs.map(d => { const row = d.data(); return { busNumber: row.busNumber, route: row.route, status: row.status, lastLocationUpdate: toSafeDate(row.lastLocationUpdate)?.toISOString() }; }),
+  };
+  return JSON.stringify(context);
+}
+
+export async function callAiChat(message: string, history: ChatHistoryMessage[] = []): Promise<string> {
+  const context = await campusContext();
+  return complete([
+    { role: 'system', content: `You are a college student assistant. Answer from the authorized campus data below. Do not invent records. If missing, say so. Data: ${context}` },
+    ...history.slice(-8).map(m => ({ role: m.role, content: m.content.slice(0, 2000) })),
+    { role: 'user', content: message.slice(0, 2000) },
+  ]);
+}
+
+export async function callAiQuiz(topic: string, count = 5, difficulty: 'easy' | 'medium' | 'hard' = 'medium'): Promise<QuizQuestionItem[]> {
+  const raw = await complete([
+    { role: 'system', content: `Generate ${Math.min(10, Math.max(1, count))} ${difficulty} multiple choice questions. Respond ONLY with a JSON array of objects: {"question":string,"options":[four strings],"correctIndex":0-3,"explanation":string}.` },
+    { role: 'user', content: topic.slice(0, 2000) },
+  ]);
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, '')); }
+  catch { throw new Error('AI returned invalid quiz data. Please retry.'); }
+  if (!Array.isArray(parsed) || !parsed.every(q => typeof q.question === 'string' && Array.isArray(q.options) && q.options.length === 4 && q.options.every((option: unknown) => typeof option === 'string') && Number.isInteger(q.correctIndex) && q.correctIndex >= 0 && q.correctIndex < 4)) throw new Error('AI returned invalid quiz questions. Please retry.');
+  return parsed as QuizQuestionItem[];
+}
+
+export async function callAiStudyAssistant(question: string, subject?: string): Promise<string> {
+  return complete([
+    { role: 'system', content: 'You are a concise study tutor. Explain clearly and acknowledge uncertainty.' },
+    { role: 'user', content: `${subject ? `Subject: ${subject}. ` : ''}${question.slice(0, 2000)}` },
+  ]);
+}

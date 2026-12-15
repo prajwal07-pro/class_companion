@@ -86,12 +86,10 @@ const ScreenActivityDetector = ({ autoStart = false }: Props) => {
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: { displaySurface: "monitor" },
         audio: false,
-        preferCurrentTab: false,
       });
 
       const videoTrack = stream.getVideoTracks()[0];
       const settings = videoTrack.getSettings();
-      // @ts-ignore
       const displaySurface = settings.displaySurface;
       
       if (displaySurface && displaySurface !== "monitor") {
@@ -300,11 +298,19 @@ const ScreenActivityDetector = ({ autoStart = false }: Props) => {
             </div>
           )}
 
-          {activityResult && (
-            <div className={`p-4 rounded-lg bg-${getActivityColor()}-500/20 border-2 border-${getActivityColor()}-500`}>
+          {activityResult && (() => {
+            const colorKey = getActivityColor();
+            const colorClasses =
+              colorKey === 'red'
+                ? { box: 'bg-red-500/20 border-2 border-red-500', icon: 'bg-red-500/30' }
+                : colorKey === 'blue'
+                ? { box: 'bg-blue-500/20 border-2 border-blue-500', icon: 'bg-blue-500/30' }
+                : { box: 'bg-green-500/20 border-2 border-green-500', icon: 'bg-green-500/30' };
+            return (
+            <div className={`p-4 rounded-lg ${colorClasses.box}`}>
               <div className="flex items-center justify-between mb-3">
                 <div className="flex items-center gap-3">
-                  <div className={`p-2 rounded-full bg-${getActivityColor()}-500/30`}>
+                  <div className={`p-2 rounded-full ${colorClasses.icon}`}>
                     <ActivityIcon className="h-6 w-6" />
                   </div>
                   <div>
@@ -335,7 +341,8 @@ const ScreenActivityDetector = ({ autoStart = false }: Props) => {
                 ))}
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {lastOcrText && (
             <div className="p-3 bg-white/5 rounded text-xs font-mono text-white/60 max-h-20 overflow-y-auto">

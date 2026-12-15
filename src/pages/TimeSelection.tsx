@@ -21,21 +21,9 @@ const TimeSelection = () => {
 
   const presetDurations = [15, 25, 45, 60, 90];
 
-  const handleStartFocus = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: false,
-      });
-
-      stream.getTracks().forEach((track) => track.stop());
-      setShowPermissionDialog(false);
-
-      navigate(`/focus-mode?duration=${selectedDuration}&screenGranted=true`);
-    } catch (err) {
-      console.error("Screen share permission denied:", err);
-      navigate(`/focus-mode?duration=${selectedDuration}&screenGranted=false`);
-    }
+  const handleStartFocus = () => {
+    setShowPermissionDialog(false);
+    navigate(`/focus-mode?duration=${selectedDuration}&screenGranted=true`);
   };
 
   const handleDurationSelect = (duration: number) => {

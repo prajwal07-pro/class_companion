@@ -7,15 +7,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { useAuth } from '@/contexts/AuthContext';
-import { collection, getDocs } from 'firebase/firestore'; 
-import { db } from '@/lib/firebase';
-import { Groq } from 'groq-sdk';
-
-// Initialize Groq
-const groq = new Groq({
-  apiKey: import.meta.env.VITE_GROQ_API_KEY, 
-  dangerouslyAllowBrowser: true 
-});
+import { callAiChat } from '@/lib/ai';
 
 interface Message {
   role: 'user' | 'assistant' | 'system';
@@ -25,17 +17,19 @@ interface Message {
 export default function Chat() {
   const { userData } = useAuth();
   const [messages, setMessages] = useState<Message[]>([
-    { role: 'assistant', content: `Hello ${userData?.name?.split(' ')[0] || 'Student'}! I'm your Campus Assistant. I have full access to the database. Ask me about schedules, assignments, or events!` }
+    {
+      role: 'assistant',
+      content: `Hello ${userData?.name?.split(' ')[0] || 'Student'}! I'm your Campus Assistant. Ask me about your classes, attendance, assignments, buses, announcements, or campus events!`,
+    },
   ]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  
+
   // Voice Input State
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef<any>(null);
-  
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const [dbContext, setDbContext] = useState("");
+
+  const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // --- 1. SETUP SPEECH RECOGNITION ---
   useEffect(() => {
@@ -74,79 +68,34 @@ export default function Chat() {
     }
   };
 
-  // --- 2. FETCH DATABASE CONTEXT ---
   useEffect(() => {
-    const fetchDatabaseContext = async () => {
-      try {
-        const assignSnap = await getDocs(collection(db, 'assignments'));
-        const assignments = assignSnap.docs.map(d => 
-          `- Assignment: ${d.data().title} (${d.data().subject}) due ${d.data().dueDate}`
-        ).join('\n');
-
-        const eventSnap = await getDocs(collection(db, 'career_hub')); 
-        const events = eventSnap.docs.map(d => 
-          `- Event: ${d.data().title} (${d.data().type}) on ${d.data().createdAt?.toDate ? d.data().createdAt.toDate().toDateString() : 'TBA'}`
-        ).join('\n');
-
-        const contextString = `
-          You are an advanced Campus AI Assistant powered by Gemini.
-          [ASSIGNMENTS]
-          ${assignments || "No active assignments."}
-          [EVENTS]
-          ${events || "No upcoming events."}
-          [USER INFO]
-          Name: ${userData?.name}
-          ID: ${userData?.studentId}
-          Dept: ${userData?.department}
-          Sem: ${userData?.semester}
-          
-          INSTRUCTIONS:
-          You have ADMIN-LEVEL access. Answer accurately based on the data above.
-        `;
-        
-        setDbContext(contextString);
-      } catch (error) {
-        console.error("Error loading AI context:", error);
-      }
-    };
-
-    if (userData) fetchDatabaseContext();
-  }, [userData]);
-
-  useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
   const handleSend = async () => {
-    if (!input.trim()) return;
+    if (!input.trim() || isLoading) return;
 
-    const userMessage: Message = { role: 'user', content: input };
-    setMessages(prev => [...prev, userMessage]);
+    const currentInput = input.trim();
+    const userMessage: Message = { role: 'user', content: currentInput };
+    setMessages((prev) => [...prev, userMessage]);
     setInput('');
     setIsLoading(true);
 
     try {
-      const conversationHistory = [
-        { role: 'system', content: dbContext }, 
-        ...messages.map(m => ({ role: m.role, content: m.content })), 
-        { role: 'user', content: input } 
-      ];
+      const history = messages
+        .filter((m): m is { role: 'user' | 'assistant'; content: string } => m.role !== 'system')
+        .map((m) => ({ role: m.role, content: m.content }));
 
-      const chatCompletion = await groq.chat.completions.create({
-        messages: conversationHistory as any,
-        // UPDATED MODEL HERE:
-        model: 'llama-3.3-70b-versatile', 
-        temperature: 0.5,
-        max_tokens: 1024,
-      });
-
-      const aiResponse = chatCompletion.choices[0]?.message?.content || "I couldn't process that.";
-      setMessages(prev => [...prev, { role: 'assistant', content: aiResponse }]);
-    } catch (error) {
-      console.error("AI Error:", error);
-      setMessages(prev => [...prev, { role: 'assistant', content: "Sorry, I'm having trouble accessing the server right now." }]);
+      const reply = await callAiChat(currentInput, history);
+      setMessages((prev) => [...prev, { role: 'assistant', content: reply }]);
+    } catch (error: any) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          content: error?.message || 'Unable to reach the AI assistant right now. Please try again shortly.',
+        },
+      ]);
     } finally {
       setIsLoading(false);
     }
@@ -162,20 +111,20 @@ export default function Chat() {
             </div>
             <div>
               <CardTitle className="text-xl flex items-center gap-2">
-                Gemini Assistant
+                Campus Assistant
                 <Badge variant="secondary" className="text-xs font-normal bg-blue-500/10 text-blue-600 border-blue-200">
-                  Database Connected
+                  Student Data
                 </Badge>
               </CardTitle>
               <CardDescription className="flex items-center gap-1">
-                Powered by Google Gemini • Full Campus Access
+                Groq AI • Your authorized campus records
               </CardDescription>
             </div>
           </div>
         </CardHeader>
 
         <CardContent className="flex-1 p-0 overflow-hidden relative bg-slate-50/50 dark:bg-slate-950/50">
-          <ScrollArea className="h-full p-4" ref={scrollRef}>
+          <ScrollArea className="h-full p-4">
             <div className="space-y-4 max-w-3xl mx-auto">
               {messages.map((message, index) => (
                 <div
@@ -211,10 +160,11 @@ export default function Chat() {
                   <Avatar className="h-8 w-8"><AvatarFallback><Bot className="h-4 w-4" /></AvatarFallback></Avatar>
                   <div className="bg-muted rounded-2xl px-4 py-3 flex items-center gap-2">
                     <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-                    <span className="text-xs text-muted-foreground">Analyzing database...</span>
+                    <span className="text-xs text-muted-foreground">Analyzing campus records...</span>
                   </div>
                 </div>
               )}
+              <div ref={messagesEndRef} />
             </div>
           </ScrollArea>
         </CardContent>

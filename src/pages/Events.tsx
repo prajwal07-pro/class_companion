@@ -6,8 +6,9 @@ import {
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { collection, getDocs, Timestamp, query, orderBy } from 'firebase/firestore';
+import { collection, onSnapshot, Timestamp, query, orderBy, limit } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { COLLECTIONS } from '@/schema/constants';
 
 // Define the structure based on your screenshot
 interface CareerHubEvent {
@@ -27,31 +28,25 @@ export default function Events() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const fetchEvents = async () => {
-      setLoading(true);
-      try {
-        console.log("Fetching events from 'career_hub'...");
-        
-        // UPDATED: Correct collection name is 'career_hub' (with underscore)
-        const q = query(collection(db, 'career_hub'), orderBy('createdAt', 'desc'));
-        
-        const snapshot = await getDocs(q);
-        
-        const fetchedEvents = snapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
+    setLoading(true);
+    const q = query(collection(db, COLLECTIONS.CAREER_HUB), orderBy('createdAt', 'desc'), limit(50));
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const fetchedEvents = snapshot.docs.map((d) => ({
+          id: d.id,
+          ...d.data(),
         } as CareerHubEvent));
-        
-        console.log(`Found ${fetchedEvents.length} events.`);
         setEvents(fetchedEvents);
-      } catch (error) {
-        console.error("Error fetching events:", error);
-      } finally {
+        setLoading(false);
+      },
+      (error) => {
+        console.error('Error fetching events:', error);
         setLoading(false);
       }
-    };
+    );
 
-    fetchEvents();
+    return () => unsubscribe();
   }, []);
 
   const formatDate = (timestamp: Timestamp) => {

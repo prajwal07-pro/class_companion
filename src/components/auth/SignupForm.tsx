@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useAuth } from '@/contexts/AuthContext';
+import { DEPARTMENTS, SEMESTERS } from '@/schema/constants';
 
 const signupSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters'),
@@ -42,16 +43,7 @@ interface SignupFormProps {
   onSwitchToLogin: () => void;
 }
 
-const departments = [
-  'Computer Science',
-  'Electrical Engineering',
-  'Mechanical Engineering',
-  'Civil Engineering',
-  'Electronics & Communication',
-  'Information Technology',
-  'Chemical Engineering',
-  'Biotechnology',
-];
+// Departments sourced from @/schema/constants
 
 export function SignupForm({ onSuccess, onSwitchToLogin }: SignupFormProps) {
   const [isLoading, setIsLoading] = useState(false);
@@ -176,8 +168,8 @@ export function SignupForm({ onSuccess, onSwitchToLogin }: SignupFormProps) {
                       </SelectTrigger>
                     </FormControl>
                     <SelectContent>
-                      {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => (
-                        <SelectItem key={sem} value={sem.toString()}>
+                      {SEMESTERS.map((sem) => (
+                        <SelectItem key={sem} value={sem}>
                           Semester {sem}
                         </SelectItem>
                       ))}
@@ -203,9 +195,9 @@ export function SignupForm({ onSuccess, onSwitchToLogin }: SignupFormProps) {
                     </SelectTrigger>
                   </FormControl>
                   <SelectContent>
-                    {departments.map((dept) => (
-                      <SelectItem key={dept} value={dept}>
-                        {dept}
+                    {DEPARTMENTS.map((dept) => (
+                      <SelectItem key={dept.code} value={dept.code}>
+                        {dept.label} ({dept.code})
                       </SelectItem>
                     ))}
                   </SelectContent>

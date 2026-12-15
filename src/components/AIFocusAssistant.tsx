@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { toast } from "sonner";
+import { callAiStudyAssistant } from "@/lib/ai";
 
 interface Message {
   id: string;
@@ -33,8 +34,6 @@ const AIFocusAssistant = () => {
   const recognitionRef = useRef<any>(null);
   const synthRef = useRef<SpeechSynthesis | null>(null);
   const isWakeWordActiveRef = useRef(isWakeWordActive); // Ref for loop access
-
-  const GROQ_API_KEY = import.meta.env.VITE_GROQ_API_KEY || "";
 
   useEffect(() => {
     isWakeWordActiveRef.current = isWakeWordActive;
@@ -87,7 +86,7 @@ const AIFocusAssistant = () => {
     recognitionRef.current.onend = () => {
       // Auto-restart loop if wake word feature is enabled
       if (isWakeWordActiveRef.current) {
-        try { recognitionRef.current.start(); } catch(e) {}
+        try { recognitionRef.current.start(); } catch { /* Speech API can reject redundant starts. */ }
       }
     };
 
@@ -95,7 +94,7 @@ const AIFocusAssistant = () => {
 
     // Start listening automatically
     if (isWakeWordActive) {
-      try { recognitionRef.current.start(); } catch(e) {}
+      try { recognitionRef.current.start(); } catch { /* Speech API can reject redundant starts. */ }
     }
 
     return () => {
@@ -122,7 +121,7 @@ const AIFocusAssistant = () => {
       toast("Hands-free listening disabled.");
     } else {
       setIsWakeWordActive(true);
-      try { recognitionRef.current?.start(); } catch(e) {}
+      try { recognitionRef.current?.start(); } catch { /* Speech API can reject redundant starts. */ }
       toast.success("Listening for 'Hey Helper'...");
     }
   };
@@ -154,36 +153,10 @@ const AIFocusAssistant = () => {
 
   const generateResponse = async (userInput: string): Promise<string> => {
     try {
-      const systemPrompt = `You are a helpful AI focus assistant for students called Helper. 
-Keep responses brief, conversational, and encouraging (1-3 sentences max). 
-Help with: focus techniques, study tips, solving logic problems, and motivation.`;
-
-      const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${GROQ_API_KEY}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          model: "llama-3.3-70b-versatile",
-          messages: [
-            { role: "system", content: systemPrompt },
-            ...messages.map(m => ({
-              role: m.sender === "user" ? "user" : "assistant",
-              content: m.text
-            })),
-            { role: "user", content: userInput }
-          ]
-        })
-      });
-
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error?.message || "API error");
-      
-      return data.choices[0].message.content;
+      return await callAiStudyAssistant(userInput);
     } catch (error) {
-      console.error("Groq error:", error);
-      return "I'm sorry, I'm having trouble connecting to my brain right now! Take a deep breath and stay focused.";
+      console.error("AI Study Assistant error:", error);
+      return "I'm sorry, I'm having trouble connecting right now. Take a deep breath and stay focused.";
     }
   };
 

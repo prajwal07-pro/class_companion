@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -39,11 +39,13 @@ const FocusMode = () => {
   const { toast } = useToast();
   const { userData } = useAuth();
 
-  // Securely get the user ID from context rather than URL parameters
-  const userId = userData?.studentId || userData?.uid || "guest";
-  const durationMinutes = parseInt(searchParams.get("duration") || "25");
+  // Always scope focus & quiz records under authenticated Firebase UID
+  const userId = userData?.uid || null;
+  const parsedDuration = parseInt(searchParams.get("duration") || "25", 10);
+  const durationMinutes = Number.isFinite(parsedDuration) && parsedDuration > 0 && parsedDuration <= 180 ? parsedDuration : 25;
   const screenGranted = searchParams.get("screenGranted") === "true";
   const initialDuration = durationMinutes * 60;
+  const hasSavedSessionRef = useRef(false);
 
   const [sessionStartTime] = useState(new Date()); 
   const [timeRemaining, setTimeRemaining] = useState(initialDuration);
@@ -71,7 +73,10 @@ const FocusMode = () => {
   }, [isPaused, timeRemaining, showCompletionDialog, showQuiz]);
 
   const handleSessionEnd = async (completed: boolean) => {
-    if (!userId || userId === "guest") {
+    if (hasSavedSessionRef.current) return;
+    hasSavedSessionRef.current = true;
+
+    if (!userId) {
       setShowCompletionDialog(completed);
       setTimeout(() => {
         setShowCompletionDialog(false);
@@ -107,8 +112,8 @@ const FocusMode = () => {
   };
 
   const handleQuizSubmit = async (topic: string, score: number, totalQuestions: number) => {
-    if (!userId || userId === "guest") {
-      navigate("/"); 
+    if (!userId) {
+      navigate("/");
       return;
     }
 

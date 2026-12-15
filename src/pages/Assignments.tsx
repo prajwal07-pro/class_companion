@@ -10,9 +10,11 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogDescription, DialogFooter, DialogClose 
 } from '@/components/ui/dialog';
 import { useToast } from '@/hooks/use-toast';
-import { collection, query, where, onSnapshot, addDoc, Timestamp } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, setDoc, doc, serverTimestamp, Timestamp } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
 import { useAuth } from '@/contexts/AuthContext';
+import { COLLECTIONS } from '@/schema/constants';
+import { normalizeDepartment, normalizeSemester, toSafeDate } from '@/schema/normalize';
 
 interface Assignment {
   id: string;
@@ -116,72 +118,72 @@ export default function Assignments() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!userData?.department || !userData?.semester || !userData?.id) {
+    if (!userData?.department || !userData?.semester || !userData?.uid) {
       setLoading(false);
       return;
     }
 
     setLoading(true);
+    const dept = normalizeDepartment(userData.department);
+    const sem = normalizeSemester(userData.semester);
 
-    // Format semester (e.g. "2" -> "Sem 2")
-    let semString = userData.semester.toString();
-    if (!semString.toLowerCase().startsWith('sem')) {
-      semString = `Sem ${semString}`;
-    }
-
-    // 1. Fetch Assignments
     const assignmentsQuery = query(
-      collection(db, 'assignments'),
-      where('department', '==', userData.department),
-      where('semester', '==', semString)
+      collection(db, COLLECTIONS.ASSIGNMENTS),
+      where('department', '==', dept),
+      where('semester', '==', sem)
     );
 
-    // 2. Fetch User's Submissions (to know what is completed)
     const submissionsQuery = query(
-      collection(db, 'submissions'),
-      where('userId', '==', userData.id)
+      collection(db, COLLECTIONS.SUBMISSIONS),
+      where('studentUid', '==', userData.uid)
     );
 
-    // Listen to Assignments
-    const unsubAssignments = onSnapshot(assignmentsQuery, (assSnap) => {
-      const fetchedAssignments = assSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Assignment));
-      
-      // Listen to Submissions
-      const unsubSubmissions = onSnapshot(submissionsQuery, (subSnap) => {
-        const submittedIds = new Set(subSnap.docs.map(doc => doc.data().assignmentId));
-        
-        // Merge data: Set status based on submission existence
-        const mergedData = fetchedAssignments.map(a => ({
-          ...a,
-          status: submittedIds.has(a.id) ? 'submitted' : 'pending'
-        }));
+    let fetchedAssignments: Assignment[] = [];
+    let submittedIds = new Set<string>();
 
-        // Sort: Pending first, then by Due Date
-        mergedData.sort((a, b) => {
-          if (a.status !== b.status) return a.status === 'pending' ? -1 : 1;
-          return new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime();
-        });
+    const mergeAndSort = () => {
+      const mergedData = fetchedAssignments.map((a) => ({
+        ...a,
+        status: submittedIds.has(a.id) ? ('submitted' as const) : ('pending' as const),
+      }));
 
-        setAssignments(mergedData as Assignment[]);
-        setLoading(false);
+      mergedData.sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'pending' ? -1 : 1;
+        return (toSafeDate(a.dueDate)?.getTime() ?? 0) - (toSafeDate(b.dueDate)?.getTime() ?? 0);
       });
 
-      return () => unsubSubmissions();
+      setAssignments(mergedData);
+      setLoading(false);
+    };
+
+    const unsubAssignments = onSnapshot(assignmentsQuery, (assSnap) => {
+      fetchedAssignments = assSnap.docs.map((d) => ({ id: d.id, ...d.data() } as Assignment));
+      mergeAndSort();
     });
 
-    return () => unsubAssignments();
-  }, [userData?.department, userData?.semester, userData?.id]);
+    const unsubSubmissions = onSnapshot(submissionsQuery, (subSnap) => {
+      submittedIds = new Set(subSnap.docs.map((d) => d.data().assignmentId));
+      mergeAndSort();
+    });
+
+    return () => {
+      unsubAssignments();
+      unsubSubmissions();
+    };
+  }, [userData?.department, userData?.semester, userData?.uid]);
 
   const handleSubmit = async (assignmentId: string) => {
-    if (!userData?.id) return;
+    if (!userData?.uid) return;
 
     try {
-      // Create a record in 'submissions' collection
-      await addDoc(collection(db, 'submissions'), {
-        assignmentId: assignmentId,
-        userId: userData.id,
-        submittedAt: Timestamp.now(),
-        studentName: userData.name || 'Unknown'
+      const subId = `${assignmentId}_${userData.uid}`;
+      await setDoc(doc(db, COLLECTIONS.SUBMISSIONS, subId), {
+        assignmentId,
+        studentUid: userData.uid,
+        studentName: userData.name || 'Student',
+        status: 'completed',
+        submittedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       });
 
       toast({ title: 'Submitted', description: 'Assignment moved to Completed.' });

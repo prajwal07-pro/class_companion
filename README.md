@@ -1,73 +1,14 @@
-# Welcome to your Lovable project
+# Class Companion student dashboard
 
-## Project info
+Independent React/Vite student app for profile registration, timetable, live class status, attendance, assignments, buses, gate passes, announcements, career events, complaints, focus sessions, quizzes, and campus AI. It connects directly to the shared Firebase Authentication and Cloud Firestore project. The teacher and personnel websites do not need to run for this app to connect.
 
-**URL**: https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID
+## Setup
 
-## How can I edit this code?
+1. Create or use the common Firebase Spark project. Enable Email/Password Authentication and Cloud Firestore. Apply the rules and indexes from the teacher repository; see its `DATABASE_SCHEMA.md` for the exact shared contract. Do not enable any other Firebase service.
+2. Register a Firebase web app, copy `.env.example` to `.env`, and set `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, and `VITE_FIREBASE_APP_ID`. The project ID must match both other apps. Optionally set `VITE_COLLEGE_NAME`, `VITE_COLLEGE_TIMEZONE`, and campus map center (`VITE_CAMPUS_LATITUDE`, `VITE_CAMPUS_LONGITUDE`).
+3. For AI, set `VITE_GROQ_API_KEY` and `VITE_GROQ_MODEL` to a model available in your Groq account. AI stays unavailable until both are set; all other pages continue working. The browser sends requests directly to [Groq Chat Completions](https://console.groq.com/docs/api-reference), so a Vite key is visible to site visitors. Use a restricted demonstration key and monitor its usage.
+4. Run `npm ci`, `npm run dev` (port 8080), `npm run typecheck`, `npm run lint`, `npm test`, and `npm run build` as needed.
 
-There are several ways of editing your application.
+Student sign up creates a Firebase Auth account and `users/{uid}` profile. The face descriptor is optional and stored separately with consent; the client-side match is only prototype verification after password authentication. Refreshing the page clears the in-memory Auth session and requires sign in again. Legacy Firestore-only users must create Auth accounts and reconcile their UID in the Firebase Console; never migrate passwords.
 
-**Use Lovable**
-
-Simply visit the [Lovable Project](https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID) and start prompting.
-
-Changes made via Lovable will be committed automatically to this repo.
-
-**Use your preferred IDE**
-
-If you want to work locally using your own IDE, you can clone this repo and push changes. Pushed changes will also be reflected in Lovable.
-
-The only requirement is having Node.js & npm installed - [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating)
-
-Follow these steps:
-
-```sh
-# Step 1: Clone the repository using the project's Git URL.
-git clone <YOUR_GIT_URL>
-
-# Step 2: Navigate to the project directory.
-cd <YOUR_PROJECT_NAME>
-
-# Step 3: Install the necessary dependencies.
-npm i
-
-# Step 4: Start the development server with auto-reloading and an instant preview.
-npm run dev
-```
-
-**Edit a file directly in GitHub**
-
-- Navigate to the desired file(s).
-- Click the "Edit" button (pencil icon) at the top right of the file view.
-- Make your changes and commit the changes.
-
-**Use GitHub Codespaces**
-
-- Navigate to the main page of your repository.
-- Click on the "Code" button (green button) near the top right.
-- Select the "Codespaces" tab.
-- Click on "New codespace" to launch a new Codespace environment.
-- Edit files directly within the Codespace and commit and push your changes once you're done.
-
-## What technologies are used for this project?
-
-This project is built with:
-
-- Vite
-- TypeScript
-- React
-- shadcn-ui
-- Tailwind CSS
-
-## How can I deploy this project?
-
-Simply open [Lovable](https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID) and click on Share -> Publish.
-
-## Can I connect a custom domain to my Lovable project?
-
-Yes, you can!
-
-To connect a domain, navigate to Project > Settings > Domains and click Connect Domain.
-
-Read more here: [Setting up a custom domain](https://docs.lovable.dev/features/custom-domain#custom-domain)
+Deploy this directory alone to Vercel with Vite, `npm ci`, `npm run build`, and `dist`. Add the deployed domain to Firebase Authentication authorized domains if needed. SPA rewrites are in `vercel.json`. Use this app's own environment variables in Vercel. Browser camera and screen sharing need HTTPS and permission. If reads fail, check Firestore rules, indexes, and that all three apps point to the same project.
